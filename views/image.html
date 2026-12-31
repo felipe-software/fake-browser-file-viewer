@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, minimum-scale=0.1">
+<title>{{name}}</title>
+<link rel="stylesheet" href="resource://content-accessible/ImageDocument.css">
+<link rel="stylesheet" href="resource://content-accessible/TopLevelImageDocument.css">
+<style>
+@supports not (-moz-appearance:none) {
+    html, body { height: 100% }
+    body { margin: 0; background: rgb(14, 14, 14); display: flex; flex-direction: column; align-items: flex-start; min-width: min-content }
+    img { display: block; -webkit-user-select: none; margin: auto; flex: none; background: hsl(0, 0%, 90%) }
+    img.shrinkToFit { cursor: zoom-in }
+    img.zoomed { cursor: zoom-out }
+}
+</style>
+</head>
+<body>
+<img src="{{fileUrl}}" alt="{{name}}" class="{{imageClass}}">
+<script>
+const image = document.images[0]
+const isFirefox = CSS.supports("-moz-appearance", "none")
+const CHROME_ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
+
+const guessLoadZoom = () => {
+    if (isFirefox) return 1
+    const ratio = outerWidth / innerWidth
+    const distance = (step) => Math.abs(step / ratio - 1)
+    const closest = CHROME_ZOOM_STEPS.reduce((best, step) => (distance(step) < distance(best) ? step : best))
+    const hasRoomForToolbar = outerHeight - innerHeight * closest > -closest
+    const isReliable = distance(closest) < 0.03 && devicePixelRatio / closest > 0.9 && hasRoomForToolbar
+    return isReliable ? closest : 1
+}
+
+let zoom = guessLoadZoom()
+let baseZoom = 1
+let lastRatio = devicePixelRatio
+let lastInnerWidth = innerWidth
+const measureWindow = () => {
+    const probe = document.createElement("div")
+    probe.style.cssText = "position: fixed; inset: 0"
+    image.style.display = "none"
+    document.body.append(probe)
+    const { width, height } = probe.getBoundingClientRect()
+    probe.remove()
+    image.style.display = ""
+    return { width: width * zoom, height: height * zoom }
+}
+
+let { width: windowWidth, height: windowHeight } = measureWindow()
+let isEnlarged = false
+let hasFirstFit = false
+
+const updateWindow = () => {
+    const ratioChange = devicePixelRatio / lastRatio
+    const isZoomChange = Math.abs(innerWidth * ratioChange - lastInnerWidth) < Math.abs(innerWidth - lastInnerWidth)
+    if (isZoomChange) zoom *= ratioChange
+    lastRatio = devicePixelRatio
+    lastInnerWidth = innerWidth
+    const width = innerWidth * zoom
+    const height = innerHeight * zoom
+    if (Math.abs(width - windowWidth) > zoom + 1) windowWidth = width
+    if (Math.abs(height - windowHeight) > zoom + 1) windowHeight = height
+}
+
+const isAtBaseZoom = () => Math.abs(zoom / baseZoom - 1) < 0.01
+const getScale = () => Math.fround(Math.min(windowWidth / image.naturalWidth, windowHeight / image.naturalHeight))
+
+const setSize = (scale, divisor) => {
+    image.style.width = Math.max(1, Math.floor(image.naturalWidth * scale + 0.01)) / divisor + "px"
+    image.style.height = Math.max(1, Math.floor(image.naturalHeight * scale + 0.01)) / divisor + "px"
+}
+
+const updateTitle = (isShrunk, scale) => {
+    const size = image.naturalWidth + (isFirefox ? "\u00a0×\u00a0" : "×") + image.naturalHeight
+    const firefoxScale = isShrunk ? " — Scaled (" + Math.floor(scale * 100) + "%)" : ""
+    document.title = isFirefox ? "{{name}} ({{type}} Image, " + size + " pixels)" + firefoxScale : "{{name}} (" + size + ")"
+}
+
+const render = () => {
+    const scale = getScale()
+    const isLarge = scale < 1
+    const isShrunk = isLarge && !isEnlarged
+    const keepsFirefoxSize = isFirefox && hasFirstFit && !isAtBaseZoom()
+    if (!keepsFirefoxSize) {
+        setSize(isShrunk ? scale : 1, baseZoom)
+        updateTitle(isShrunk, scale)
+        hasFirstFit = true
+    }
+    const isTall = image.offsetHeight > innerHeight
+    image.classList.toggle("shrinkToFit", isShrunk)
+    image.classList.toggle("zoomed", isLarge && isEnlarged)
+    image.classList.toggle("overflowingVertical", isLarge && isTall)
+    image.classList.toggle("overflowingHorizontalOnly", isLarge && isEnlarged && !isTall)
+    image.classList.toggle("fullZoomOut", isFirefox && zoom / baseZoom > 1.01)
+    image.classList.toggle("fullZoomIn", isFirefox && zoom / baseZoom < 0.99)
+}
+
+if (image.complete && image.naturalWidth) render()
+else image.onload = render
+
+addEventListener("resize", () => {
+    updateWindow()
+    render()
+})
+
+const getFirefoxClickPoint = (event, scale) => {
+    const relativeZoom = zoom / baseZoom
+    const isTopAligned = image.classList.contains("overflowingVertical")
+    const offsetLeft = Math.max(0, (windowWidth - image.offsetWidth * baseZoom) / 2)
+    const offsetTop = isTopAligned ? 0 : (windowHeight - image.offsetHeight * baseZoom) / 2
+    return {
+        x: ((event.clientX * zoom - Math.round(offsetLeft)) / scale) * relativeZoom,
+        y: ((event.clientY * zoom - Math.round(offsetTop)) / scale) * relativeZoom,
+    }
+}
+
+const getChromeClickPoint = (event, scale) => ({
+    x: (event.clientX - image.offsetLeft) / scale,
+    y: (event.clientY - image.offsetTop) / scale,
+})
+
+image.addEventListener("click", (event) => {
+    const scale = getScale()
+    if (scale >= 1) return
+    const point = isFirefox ? getFirefoxClickPoint(event, scale) : getChromeClickPoint(event, scale)
+    isEnlarged = !isEnlarged
+    if (isFirefox) baseZoom = zoom
+    render()
+    if (!isEnlarged) return
+    const { clientWidth, clientHeight } = document.documentElement
+    const visibleWidth = isFirefox ? clientWidth * zoom : windowWidth
+    const visibleHeight = isFirefox ? clientHeight * zoom : windowHeight
+    scrollTo((point.x - visibleWidth / 2) / zoom, (point.y - visibleHeight / 2) / zoom)
+})
+
+const downloadLink = document.createElement("a")
+downloadLink.href = "{{fileUrl}}?download"
+downloadLink.download = "{{name}}"
+addEventListener("keydown", (event) => {
+    const isSave = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
+    if (!isSave) return
+    event.preventDefault()
+    downloadLink.click()
+})
+</script>
+</body>
+</html>
